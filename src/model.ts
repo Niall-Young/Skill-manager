@@ -13,6 +13,11 @@ export interface SkillConfig {
   requires?: string[];
 }
 
+export interface GroupConfig {
+  skills: string[];
+  description?: string;
+}
+
 export interface ExternalSkillConfig {
   agent: string;
   name: string;
@@ -25,6 +30,7 @@ export interface SkillsRegistry {
   version: number;
   source: Record<string, SourceConfig>;
   skill: Record<string, SkillConfig>;
+  group?: Record<string, GroupConfig>;
   external: Record<string, ExternalSkillConfig>;
 }
 

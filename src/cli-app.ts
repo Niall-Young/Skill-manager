@@ -8,6 +8,14 @@ import { initializeLibrary } from "./library.ts";
 import { addGitSource, fetchGitSource, updateGitSource } from "./git-source.ts";
 import { buildInventory } from "./inventory.ts";
 import { applyMigrationPlan, createMigrationPlan, finalizeMigration, rollbackMigration } from "./migration.ts";
+import {
+  applyProjectPlan,
+  buildProjectPlan,
+  expandSkillSelectors,
+  listProjectMounts,
+  parseProjectTargets,
+  readProjectMountState,
+} from "./project.ts";
 import { assertSkillDirectory, loadAgentsRegistry, loadSkillsRegistry, resolveSkillSource, saveSkillsRegistry } from "./registry.ts";
 import { applySyncPlan, buildSyncPlan, recoverIncompleteSyncTransactions } from "./sync.ts";
 import { assertMigrationTransactionId, assertSafeSegment, childPath } from "./safety.ts";
@@ -24,18 +32,34 @@ function flagValue(argv: string[], flag: string): string | undefined {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
+function positionalArgs(argv: string[], startIndex: number, valueFlags: Set<string>): string[] {
+  const args: string[] = [];
+  for (let i = startIndex; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (valueFlags.has(token)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith("--")) continue;
+    args.push(token);
+  }
+  return args;
+}
+
 function libraryPath(argv: string[], io: CliIo): string {
   return path.resolve(io.cwd, flagValue(argv, "--library") ?? path.join(io.home, "MySkills"));
 }
 
-const HELP = `SkillManager — 从专门仓库按白名单分发 Skill
+const HELP = `SkillManager — 从专门仓库按白名单分发 Skill（支持全局挂载 + 项目按需挂载）
 
 常用命令：
   skillmgr library init [path]
   skillmgr agent detect|approve|list
   skillmgr source add|list|fetch
-  skillmgr skill add <source> <path>
-  skillmgr target set|all|remove
+  skillmgr skill add <source> <path> [--agents <list> | --project-only]
+  skillmgr target set|all|remove|clear
+  skillmgr group list|set|remove
+  skillmgr project attach|detach|list|sync
   skillmgr external trust|untrust
   skillmgr list|inventory|explain|plan|sync|audit|doctor
   skillmgr migrate plan|apply|rollback|finalize
@@ -182,8 +206,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       const skillPath = argv[3];
       const nameIndex = argv.indexOf("--name");
       const agentsIndex = argv.indexOf("--agents");
+      const projectOnly = argv.includes("--project-only");
       const skillName = nameIndex >= 0 ? argv[nameIndex + 1] : skillPath ? path.basename(skillPath) : undefined;
-      if (!sourceName || !skillPath || !skillName) throw new Error("用法：skillmgr skill add <source> <path> [--name <name>] --agents <list>");
+      if (!sourceName || !skillPath || !skillName) throw new Error("用法：skillmgr skill add <source> <path> [--name <name>] [--agents <list> | --project-only]");
       assertSafeSegment(sourceName, "source");
       assertSafeSegment(skillName, "Skill");
       const library = libraryPath(argv, io);
@@ -192,12 +217,16 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       registry.skill[skillName] = {
         from: sourceName,
         path: skillPath,
-        agents: agentsIndex >= 0 ? argv[agentsIndex + 1]?.split(",").filter(Boolean) : undefined,
+        agents: projectOnly
+          ? []
+          : agentsIndex >= 0
+            ? argv[agentsIndex + 1]?.split(",").filter(Boolean)
+            : undefined,
       };
       const resolved = resolveSkillSource(library, registry, skillName);
       await assertSkillDirectory(skillName, resolved, library);
-      if (!registry.skill[skillName].agents?.length && !registry.source[sourceName].default_agents?.length) {
-        throw new Error(`${skillName} 必须指定 Agent 白名单`);
+      if (!projectOnly && !registry.skill[skillName].agents?.length && !registry.source[sourceName].default_agents?.length) {
+        throw new Error(`${skillName} 必须指定 Agent 白名单（或传入 --project-only 仅用于项目按需挂载）`);
       }
       await saveSkillsRegistry(library, registry);
       io.stdout(`已登记 Skill：${skillName}`);
@@ -282,9 +311,106 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       } else {
         skill.agents = effectiveAgents.filter((name) => name !== agentName);
       }
-      if (!skill.agents.length) throw new Error(`${skillName} 的白名单不能变为空；请删除 Skill 登记或设置其他目标`);
       await saveSkillsRegistry(library, registry);
       io.stdout(`已从 ${skillName} 白名单移除 ${agentName}`);
+      return 0;
+    }
+
+    if (argv[0] === "target" && argv[1] === "clear") {
+      const skillName = argv[2];
+      if (!skillName) throw new Error("用法：skillmgr target clear <skill>");
+      assertSafeSegment(skillName, "Skill");
+      const library = libraryPath(argv, io);
+      const registry = await loadSkillsRegistry(library);
+      if (!registry.skill[skillName]) throw new Error(`未登记 Skill：${skillName}`);
+      registry.skill[skillName].agents = [];
+      await saveSkillsRegistry(library, registry);
+      io.stdout(`已清空 ${skillName} 的全局 Agent 白名单（现为项目按需挂载）`);
+      return 0;
+    }
+
+    if (argv[0] === "group" && argv[1] === "list") {
+      const library = libraryPath(argv, io);
+      const registry = await loadSkillsRegistry(library);
+      io.stdout(JSON.stringify({ groups: registry.group ?? {} }, null, 2));
+      return 0;
+    }
+
+    if (argv[0] === "group" && argv[1] === "set") {
+      const groupName = argv[2];
+      const skillList = argv[3];
+      if (!groupName || !skillList) throw new Error("用法：skillmgr group set <group> <skill,skill,...> [--description <text>]");
+      assertSafeSegment(groupName, "group");
+      const library = libraryPath(argv, io);
+      const registry = await loadSkillsRegistry(library);
+      const skills = [...new Set(skillList.split(",").map((item) => item.trim()).filter(Boolean))];
+      if (!skills.length) throw new Error("分组内的 Skill 列表不能为空");
+      for (const skillName of skills) {
+        assertSafeSegment(skillName, "Skill");
+        if (!registry.skill[skillName]) throw new Error(`分组引用了未登记的 Skill：${skillName}`);
+      }
+      registry.group = registry.group ?? {};
+      registry.group[groupName] = {
+        skills,
+        description: flagValue(argv, "--description"),
+      };
+      await saveSkillsRegistry(library, registry);
+      io.stdout(`已更新分组 @${groupName}（${skills.length} 个 Skill）`);
+      return 0;
+    }
+
+    if (argv[0] === "group" && argv[1] === "remove") {
+      const groupName = argv[2];
+      if (!groupName) throw new Error("用法：skillmgr group remove <group>");
+      assertSafeSegment(groupName, "group");
+      const library = libraryPath(argv, io);
+      const registry = await loadSkillsRegistry(library);
+      if (!registry.group?.[groupName]) throw new Error(`未定义分组：@${groupName}`);
+      delete registry.group[groupName];
+      await saveSkillsRegistry(library, registry);
+      io.stdout(`已删除分组 @${groupName}`);
+      return 0;
+    }
+
+    if (argv[0] === "project" && argv[1] === "list") {
+      const library = libraryPath(argv, io);
+      const projectDir = path.resolve(io.cwd, flagValue(argv, "--dir") ?? ".");
+      const registry = await loadSkillsRegistry(library);
+      io.stdout(JSON.stringify(await listProjectMounts(projectDir, library, registry), null, 2));
+      return 0;
+    }
+
+    if (argv[0] === "project" && (argv[1] === "attach" || argv[1] === "detach" || argv[1] === "sync")) {
+      const subcommand = argv[1];
+      const library = libraryPath(argv, io);
+      const projectDir = path.resolve(io.cwd, flagValue(argv, "--dir") ?? ".");
+      const registry = await loadSkillsRegistry(library);
+      const state = await readProjectMountState(projectDir, library);
+      const valueFlags = new Set(["--library", "--dir", "--target"]);
+      const selectors = positionalArgs(argv, 2, valueFlags);
+      const targetFlag = flagValue(argv, "--target");
+      const targets = targetFlag ? parseProjectTargets(targetFlag) : state.targets;
+      let desiredSkills: string[];
+
+      if (subcommand === "attach") {
+        if (!selectors.length) throw new Error("用法：skillmgr project attach <skill|@group>... [--dir <path>] [--target agents|claude|all] [--apply]");
+        const toAdd = expandSkillSelectors(registry, selectors);
+        desiredSkills = [...new Set([...state.skills, ...toAdd])];
+      } else if (subcommand === "detach") {
+        if (!selectors.length) throw new Error("用法：skillmgr project detach <skill|@group>... [--dir <path>] [--target agents|claude|all] [--apply]");
+        const toRemove = new Set(expandSkillSelectors(registry, selectors));
+        desiredSkills = state.skills.filter((skillName) => !toRemove.has(skillName));
+      } else {
+        desiredSkills = state.skills;
+      }
+
+      const plan = await buildProjectPlan(projectDir, library, registry, desiredSkills, targets);
+      if (argv.includes("--apply")) {
+        const summary = await applyProjectPlan(plan, { exclude: !argv.includes("--no-exclude") });
+        io.stdout(JSON.stringify({ plan, summary }, null, 2));
+        return summary.conflicts > 0 ? 1 : 0;
+      }
+      io.stdout(JSON.stringify(plan, null, 2));
       return 0;
     }
 
@@ -326,7 +452,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         agents: skill.agents ?? registry.source[skill.from]?.default_agents ?? [],
         requires: skill.requires ?? [],
       }));
-      io.stdout(JSON.stringify({ skills: rows, approvedAgents: Object.keys(agents.agent).filter((name) => agents.agent[name].approved) }, null, 2));
+      io.stdout(JSON.stringify({
+        skills: rows,
+        groups: registry.group ?? {},
+        approvedAgents: Object.keys(agents.agent).filter((name) => agents.agent[name].approved),
+      }, null, 2));
       return 0;
     }
 

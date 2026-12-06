@@ -31,9 +31,11 @@ export async function loadSkillsRegistry(library: string): Promise<SkillsRegistr
   const root = asObject(raw, "skills.toml");
   const sourcesRaw = asObject(root.source ?? {}, "source");
   const skillsRaw = asObject(root.skill ?? {}, "skill");
+  const groupsRaw = asObject(root.group ?? {}, "group");
   const externalRaw = asObject(root.external ?? {}, "external");
   const source: SkillsRegistry["source"] = {};
   const skill: SkillsRegistry["skill"] = {};
+  const group: NonNullable<SkillsRegistry["group"]> = {};
   const external: SkillsRegistry["external"] = {};
 
   for (const [name, value] of Object.entries(sourcesRaw)) {
@@ -69,6 +71,22 @@ export async function loadSkillsRegistry(library: string): Promise<SkillsRegistr
     }
   }
 
+  for (const [name, value] of Object.entries(groupsRaw)) {
+    assertSafeSegment(name, "group");
+    const entry = asObject(value, `group.${name}`);
+    const skills = asStringArray(entry.skills, `group.${name}.skills`);
+    if (!skills || !skills.length) {
+      throw new Error(`group.${name}.skills 必须是非空字符串数组`);
+    }
+    for (const skillName of skills) {
+      assertSafeSegment(skillName, `group.${name}.skills`);
+    }
+    group[name] = {
+      skills: [...new Set(skills)],
+      description: typeof entry.description === "string" ? entry.description : undefined,
+    };
+  }
+
   for (const [id, value] of Object.entries(externalRaw)) {
     const entry = asObject(value, `external.${id}`);
     if (
@@ -94,7 +112,13 @@ export async function loadSkillsRegistry(library: string): Promise<SkillsRegistr
     }
   }
 
-  return { version: Number(root.version ?? 1), source, skill, external };
+  return {
+    version: Number(root.version ?? 1),
+    source,
+    skill,
+    ...(Object.keys(group).length ? { group } : {}),
+    external,
+  };
 }
 
 function withoutUndefined(value: unknown): unknown {

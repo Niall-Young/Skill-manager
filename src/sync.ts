@@ -199,13 +199,14 @@ export async function buildSyncPlan(
     const source = registry.source[skill.from];
     if (!source) throw new Error(`skill.${skillName} 引用了不存在的 source.${skill.from}`);
     const targetNames = skill.agents ?? source.default_agents;
-    if (!targetNames?.length) throw new Error(`skill.${skillName} 没有 Agent 白名单`);
+    if (targetNames === undefined) throw new Error(`skill.${skillName} 没有 Agent 白名单`);
+    const targetPath = resolveSkillSource(library, registry, skillName);
+    await assertSkillDirectory(skillName, targetPath, library);
+    if (!targetNames.length) continue;
     const wildcard = targetNames.includes("*");
     const expandedTargets = wildcard
       ? Object.keys(agents.agent).filter((name) => agents.agent[name].approved)
       : [...new Set(targetNames)];
-    const targetPath = resolveSkillSource(library, registry, skillName);
-    await assertSkillDirectory(skillName, targetPath, library);
 
     for (const agentName of expandedTargets) {
       assertSafeSegment(agentName, "Agent");

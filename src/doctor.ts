@@ -49,8 +49,19 @@ export async function runDoctor(
     if (!skillFile?.isFile()) {
       issues.push({ level: "error", code: "missing-skill", message: `${name} 缺少 SKILL.md` });
     }
-    if (!skill.agents?.length && !registry.source[skill.from]?.default_agents?.length) {
+    if (skill.agents === undefined && !registry.source[skill.from]?.default_agents?.length) {
       issues.push({ level: "error", code: "missing-targets", message: `${name} 没有 Agent 白名单` });
+    }
+  }
+  for (const [groupName, group] of Object.entries(registry.group ?? {})) {
+    for (const skillName of group.skills) {
+      if (!registry.skill[skillName]) {
+        issues.push({
+          level: "error",
+          code: "invalid-group-skill",
+          message: `分组 @${groupName} 引用了未登记的 Skill：${skillName}`,
+        });
+      }
     }
   }
   for (const external of Object.values(registry.external)) {

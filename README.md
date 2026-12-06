@@ -39,7 +39,7 @@ Agent 目录里只有指向原件的软链接。你只维护一份 Skill，并�
 ### 核心能力
 
 - **一份原件**：个人 Skill 统一保存在独立的 `~/MySkills` Git 仓库。
-- **明确授权**：每个 Skill 使用 Agent 白名单；`["*"]` 也只覆盖已批准且能力兼容的 Agent。
+- **全局 + 项目双层挂载**：通用核心 Skill 按白名单分发给全局 Agent；领域/专业 Skill 可设为仅项目挂载（`agents = []`），支持按 `@group` 分组按需挂载到项目的 `.agents/skills/`（及可选 `.claude/skills/`），并自动写入 `.git/info/exclude` 避免污染仓库。
 - **安全同步**：先 `plan` 预览，再 `sync --apply`；写入带事务记录，失败可回滚。
 - **第三方来源**：支持本地或远程 Git 仓库，并在 `skills.lock` 中固定 commit。
 - **存量迁移**：审计旧目录，支持迁入、换链、退役、回滚和验收后清理备份。
@@ -120,6 +120,11 @@ skillmgr doctor
 | 修改 Agent 白名单 | `skillmgr target set <skill> codex,claude` |
 | 分发给所有兼容且已批准的 Agent | `skillmgr target all <skill>` |
 | 从白名单移除一个 Agent | `skillmgr target remove <skill> <agent>` |
+| 清空全局白名单（改为仅项目挂载） | `skillmgr target clear <skill>` |
+| 管理 Skill 分组 | `skillmgr group set <group> <skill1,skill2>` / `group list` / `group remove <group>` |
+| 按需挂载 Skill 或分组到当前项目 | `skillmgr project attach <skill\|@group>... [--target agents\|claude\|all] --apply` |
+| 从当前项目安全卸载受管 Skill | `skillmgr project detach <skill\|@group>... --apply` |
+| 查看或同步当前项目挂载 | `skillmgr project list` / `skillmgr project sync --apply` |
 | 预览同步变更 | `skillmgr plan` |
 | 应用同步变更 | `skillmgr sync --apply` |
 | 检查配置、链接与未完成事务 | `skillmgr doctor` |
@@ -234,7 +239,7 @@ The current release is a local CLI, `v0.1.0`. It never takes over existing Skill
 ### Features
 
 - **One source of truth**: keep personal Skills in a dedicated `~/MySkills` Git repository.
-- **Explicit access**: assign every Skill an Agent allowlist; even `["*"]` targets only approved, capability-compatible agents.
+- **Global + on-demand project mounts**: distribute core cross-workspace Skills globally by allowlist, keep domain-specific Skills project-only (`agents = []`), group them as `@group`, and attach them into `.agents/skills/` (and optionally `.claude/skills/`) with automatic `.git/info/exclude` isolation.
 - **Safe synchronization**: preview with `plan`, apply with `sync --apply`, and recover failed writes through transaction records.
 - **Third-party sources**: use local or remote Git repositories with commits pinned in `skills.lock`.
 - **Legacy migration**: audit old directories, adopt or relink Skills, retire replacements, roll back, and remove backups after verification.
@@ -315,6 +320,11 @@ After synchronization, `~/.codex/skills/hello` points to `~/MySkills/owned/hello
 | Set an Agent allowlist | `skillmgr target set <skill> codex,claude` |
 | Target every compatible approved agent | `skillmgr target all <skill>` |
 | Remove one Agent from an allowlist | `skillmgr target remove <skill> <agent>` |
+| Clear global allowlist (project-only) | `skillmgr target clear <skill>` |
+| Manage Skill groups | `skillmgr group set <group> <skill1,skill2>` / `group list` / `group remove <group>` |
+| Attach Skills or groups to a project | `skillmgr project attach <skill\|@group>... [--target agents\|claude\|all] --apply` |
+| Detach managed Skills from a project | `skillmgr project detach <skill\|@group>... --apply` |
+| Inspect or resync project mounts | `skillmgr project list` / `skillmgr project sync --apply` |
 | Preview synchronization | `skillmgr plan` |
 | Apply synchronization | `skillmgr sync --apply` |
 | Check configuration, links, and incomplete transactions | `skillmgr doctor` |
