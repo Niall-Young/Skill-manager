@@ -112,3 +112,91 @@ test("project attach, detach, groups, target clear, and .git/info/exclude isolat
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+
+test("linked worktrees share Git excludes without replacing each other's managed rules", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "skillmgr-worktrees-"));
+  const home = path.join(tempRoot, "home");
+  const library = path.join(home, "MySkills");
+  const main = path.join(tempRoot, "repo");
+  const alpha = path.join(tempRoot, "alpha worktree");
+  const beta = path.join(tempRoot, "beta worktree");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const ignorePath = ".skillmanager/project.json";
+  const skillPath = (name: string) => ".agents/skills/" + name;
+  const verifyIgnored = (cwd: string, ...paths: string[]) => {
+    for (const file of paths) {
+      assert.ok(git(cwd, "check-ignore", "--", file).includes(file), file);
+    }
+    assert.equal(git(cwd, "status", "--short", "--untracked-files=all"), "");
+  };
+  const apply = async (verb: string, cwd: string, ...skills: string[]) => {
+    const result = await invoke(["project", verb, ...skills, "--dir", cwd, "--apply"], tempRoot, home);
+    assert.equal(result.code, 0, result.stderr);
+    return JSON.parse(result.stdout).summary;
+  };
+
+  try {
+    await mkdir(main);
+    git(main, "init", "-b", "main");
+    git(main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "fixture");
+    git(main, "worktree", "add", "-b", "alpha", alpha);
+    git(main, "worktree", "add", "-b", "beta", beta);
+
+    const excludePath = path.join(main, ".git", "info", "exclude");
+    const manualRules = "# manually maintained\r\n/local-only.txt\r\n\r\n";
+    await writeFile(excludePath, manualRules);
+    assert.equal((await invoke(["library", "init", library], tempRoot, home)).code, 0);
+    for (const name of ["main-only", "alpha-only", "beta-only", "shared"]) {
+      const dir = path.join(library, "owned", name);
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "SKILL.md"), "---\nname: " + name + "\ndescription: test\n---\n");
+      const result = await invoke(["skill", "add", "own", name, "--project-only"], tempRoot, home);
+      assert.equal(result.code, 0, result.stderr);
+    }
+    await apply("attach", main, "main-only");
+
+    // An existing mount can be repaired without replacing its symlinks.
+    const prior = await invoke(["project", "attach", "alpha-only", "shared", "--dir", alpha, "--apply", "--no-exclude"], tempRoot, home);
+    assert.equal(prior.code, 0, prior.stderr);
+    assert.match(git(alpha, "status", "--short", "--untracked-files=all"), /\?\? \.agents\/skills\/alpha-only/);
+
+    const applied = await Promise.all([
+      apply("attach", alpha, "alpha-only", "shared"),
+      apply("attach", beta, "beta-only", "shared"),
+    ]);
+    assert.ok(applied.every((summary) => summary.excludeUpdated));
+    assert.equal(applied[0].applied, 0);
+
+    // Both state and links exist, but neither would enter a broad stage.
+    for (const [cwd, names] of [[alpha, ["alpha-only", "shared"]], [beta, ["beta-only", "shared"]]] as const) {
+      await lstat(path.join(cwd, ignorePath));
+      for (const name of names) assert.ok((await lstat(path.join(cwd, skillPath(name)))).isSymbolicLink());
+      verifyIgnored(cwd, ignorePath, ...names.map(skillPath));
+      git(cwd, "add", "-A");
+      assert.equal(git(cwd, "diff", "--cached", "--name-only"), "");
+    }
+    await writeFile(path.join(beta, "normal.txt"), "must not be ignored");
+    assert.equal(git(beta, "status", "--short"), "?? normal.txt\n");
+    await rm(path.join(beta, "normal.txt"));
+
+    const before = await readFile(excludePath, "utf8");
+    const repeated = await apply("attach", beta, "beta-only", "shared");
+    assert.equal(repeated.excludeUpdated, false);
+    assert.equal(await readFile(excludePath, "utf8"), before);
+
+    await apply("detach", alpha, "alpha-only", "shared");
+    await assert.rejects(() => lstat(path.join(alpha, ignorePath)), { code: "ENOENT" });
+    assert.doesNotMatch(await readFile(excludePath, "utf8"), /alpha-only/);
+    verifyIgnored(beta, ignorePath, skillPath("beta-only"), skillPath("shared"));
+    await writeFile(path.join(main, "local-only.txt"), "manual ignore");
+    verifyIgnored(main, ignorePath, skillPath("main-only"), "local-only.txt");
+
+    await apply("detach", beta, "beta-only", "shared");
+    verifyIgnored(main, ignorePath, skillPath("main-only"));
+    await apply("detach", main, "main-only");
+    assert.equal(await readFile(excludePath, "utf8"), manualRules);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
