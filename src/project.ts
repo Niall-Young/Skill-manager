@@ -1,9 +1,15 @@
-import { lstat, mkdir, readFile, readlink, rm, symlink, unlink } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, open, readFile, readlink, rm, symlink, unlink } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 
 import type { SkillsRegistry } from "./model.ts";
 import { assertSkillDirectory, resolveSkillSource } from "./registry.ts";
 import { assertSafeSegment, atomicWriteFile, childPath, isInside } from "./safety.ts";
+
+const execGit = promisify(execFile);
 
 export type ProjectTargetId = "agents" | "claude";
 
@@ -110,50 +116,73 @@ export async function readProjectMountState(projectDir: string, library: string)
   }
 }
 
-async function resolveGitDir(projectDir: string): Promise<string | undefined> {
-  const dotGit = path.join(projectDir, ".git");
-  const stat = await lstat(dotGit).catch(() => undefined);
-  if (!stat) return undefined;
-  if (stat.isDirectory()) return dotGit;
-  if (stat.isFile()) {
-    const text = await readFile(dotGit, "utf8");
-    const match = text.match(/^gitdir:\s*(.+)$/m);
-    if (match?.[1]) return path.resolve(projectDir, match[1].trim());
+async function withExcludeLock<T>(excludePath: string, update: () => Promise<T>): Promise<T> {
+  const lockPath = `${excludePath}.skillmanager.lock`;
+  for (let attempt = 0; ; attempt += 1) {
+    const lock = await open(lockPath, "wx").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "EEXIST") {
+        if (attempt < 49) return undefined;
+        throw new Error(`Git 忽略规则正在被另一个 SkillManager 进程更新：${lockPath}`, { cause: error });
+      }
+      throw error;
+    });
+    if (!lock) {
+      await delay(40);
+      continue;
+    }
+    try {
+      return await update();
+    } finally {
+      try {
+        await lock.close();
+      } finally {
+        await unlink(lockPath);
+      }
+    }
   }
-  return undefined;
 }
 
 async function updateGitExclude(projectDir: string, links: ProjectManagedLink[]): Promise<boolean> {
-  const gitDir = await resolveGitDir(projectDir);
-  if (!gitDir) return false;
-  const excludePath = path.join(gitDir, "info", "exclude");
+  const dotGit = await lstat(path.join(projectDir, ".git")).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!dotGit) return false;
+
+  const { stdout } = await execGit(
+    "git", ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--git-path", "info/exclude"],
+    { cwd: projectDir },
+  );
+  const [gitDir, commonDir, excludePath] = stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (!gitDir || !commonDir || !excludePath) throw new Error("无法定位 Git 忽略规则文件");
+
+  // Git reads a shared exclude file; give each linked worktree its own block in it.
+  // Keep the original marker for the main checkout so existing installs update in place.
+  const owner = path.relative(commonDir, gitDir);
+  const suffix = owner ? " " + createHash("sha256").update(owner).digest("hex") : "";
+  const start = EXCLUDE_START.replace(/ >>>$/, suffix + " >>>");
+  const end = EXCLUDE_END.replace(/ <<<$/, suffix + " <<<");
+  const blockRegex = new RegExp("^" + start + "\r?\n[\\s\\S]*?^" + end + "\r?(?:\n|$)", "m");
+
   await mkdir(path.dirname(excludePath), { recursive: true });
-  const existing = await readFile(excludePath, "utf8").catch(() => "");
-
-  const blockRegex = new RegExp(`\\n?${EXCLUDE_START}[\\s\\S]*?${EXCLUDE_END}\\n?`, "g");
-  const cleaned = existing.replace(blockRegex, "\n").replace(/\n+$/, "");
-
-  if (!links.length) {
-    const next = cleaned ? `${cleaned}\n` : "";
-    if (next !== existing) {
-      await atomicWriteFile(excludePath, next);
-      return true;
-    }
-    return false;
-  }
-
-  const relEntries = [
-    ".skillmanager/project.json",
-    ...links.map((link) => path.relative(projectDir, link.linkPath).split(path.sep).join("/")),
-  ].sort();
-
-  const block = [EXCLUDE_START, ...new Set(relEntries), EXCLUDE_END].join("\n");
-  const next = cleaned ? `${cleaned}\n\n${block}\n` : `${block}\n`;
-  if (next !== existing) {
+  return withExcludeLock(excludePath, async () => {
+    const existing = await readFile(excludePath, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    const newline = existing.includes("\r\n") ? "\r\n" : "\n";
+    const relEntries = [
+      ".skillmanager/project.json",
+      ...links.map((link) => path.relative(projectDir, link.linkPath).split(path.sep).join("/")),
+    ].sort();
+    const block = links.length ? [start, ...new Set(relEntries), end, ""].join(newline) : "";
+    const next = blockRegex.test(existing)
+      ? existing.replace(blockRegex, () => block)
+      : block ? existing + (existing && !existing.endsWith("\n") ? newline : "") + block : existing;
+    if (next === existing) return false;
     await atomicWriteFile(excludePath, next);
     return true;
-  }
-  return false;
+  });
 }
 
 async function currentLinkTarget(linkPath: string): Promise<string | undefined> {

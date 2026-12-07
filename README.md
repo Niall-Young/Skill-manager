@@ -39,7 +39,7 @@ Agent 目录里只有指向原件的软链接。你只维护一份 Skill，并�
 ### 核心能力
 
 - **一份原件**：个人 Skill 统一保存在独立的 `~/MySkills` Git 仓库。
-- **全局 + 项目双层挂载**：通用核心 Skill 按白名单分发给全局 Agent；领域/专业 Skill 可设为仅项目挂载（`agents = []`），支持按 `@group` 分组按需挂载到项目的 `.agents/skills/`（及可选 `.claude/skills/`），并自动写入 `.git/info/exclude` 避免污染仓库。
+- **全局 + 项目双层挂载**：通用核心 Skill 按白名单分发给全局 Agent；领域/专业 Skill 可设为仅项目挂载（`agents = []`），支持按 `@group` 分组按需挂载到项目的 `.agents/skills/`（及可选 `.claude/skills/`），并自动写入 Git 的本地忽略文件。linked worktree 共用该文件，规则由各 worktree 分别管理；新的版本中重新执行原挂载命令加 `--apply` 即可补上已挂载项目的规则。
 - **安全同步**：先 `plan` 预览，再 `sync --apply`；写入带事务记录，失败可回滚。
 - **第三方来源**：支持本地或远程 Git 仓库，并在 `skills.lock` 中固定 commit。
 - **存量迁移**：审计旧目录，支持迁入、换链、退役、回滚和验收后清理备份。
@@ -239,7 +239,7 @@ The current release is a local CLI, `v0.2.0`. It never takes over existing Skill
 ### Features
 
 - **One source of truth**: keep personal Skills in a dedicated `~/MySkills` Git repository.
-- **Global + on-demand project mounts**: distribute core cross-workspace Skills globally by allowlist, keep domain-specific Skills project-only (`agents = []`), group them as `@group`, and attach them into `.agents/skills/` (and optionally `.claude/skills/`) with automatic `.git/info/exclude` isolation.
+- **Global + on-demand project mounts**: distribute core cross-workspace Skills globally by allowlist, keep domain-specific Skills project-only (`agents = []`), group them as `@group`, and attach them into `.agents/skills/` (and optionally `.claude/skills/`) with automatic rules in Git’s local exclude file. Linked worktrees share the file but manage their rules separately; rerun the original attach command with `--apply` to repair existing mounts.
 - **Safe synchronization**: preview with `plan`, apply with `sync --apply`, and recover failed writes through transaction records.
 - **Third-party sources**: use local or remote Git repositories with commits pinned in `skills.lock`.
 - **Legacy migration**: audit old directories, adopt or relink Skills, retire replacements, roll back, and remove backups after verification.
