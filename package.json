@@ -1,6 +1,6 @@
 {
   "name": "@niallayoung/skillmanager",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Distribute skills from one dedicated library to approved AI agents.",
   "keywords": [
     "agent-skills",

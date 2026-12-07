@@ -34,7 +34,7 @@ SkillManager 提供一个简单规则：
 
 Agent 目录里只有指向原件的软链接。你只维护一份 Skill，并明确决定它能分发给谁。
 
-当前版本为本地 CLI `v0.2.0`。它不会自动接管现有 Skill，也不会覆盖真实目录或未知软链接；所有迁移都必须先生成计划，再由你明确选择动作。
+当前版本为本地 CLI `v0.2.1`。它不会自动接管现有 Skill，也不会覆盖真实目录或未知软链接；所有迁移都必须先生成计划，再由你明确选择动作。
 
 ### 核心能力
 
@@ -234,7 +234,7 @@ SkillManager follows one simple rule:
 
 Agent directories contain symlinks to the originals. You maintain one copy of each Skill and explicitly decide where it can be distributed.
 
-The current release is a local CLI, `v0.2.0`. It never takes over existing Skills automatically and never overwrites real directories or unknown symlinks. Every migration starts with a plan and requires an explicit action choice.
+The current release is a local CLI, `v0.2.1`. It never takes over existing Skills automatically and never overwrites real directories or unknown symlinks. Every migration starts with a plan and requires an explicit action choice.
 
 ### Features
 
